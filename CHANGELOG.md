@@ -39,6 +39,9 @@ All notable changes to this project will be documented in this file.
   A record value such as `2024-02-31`, `2024-01-15 24:00:00` or the time `25:00:00` was rolled over
   into another date or time, and a time with trailing text was accepted. Such values are now left
   as the string they were, the same as any other text that is not a date or time.
+- **A schema datetime without a time zone is read as UTC.** `2024-01-15T10:00:00` was read in the
+  host's local time zone, so the result depended on where the code ran and differed from the same
+  value written as `2024-01-15 10:00:00`.
 - **`ISCHANGED` compares by value.** Unchanged date, datetime, time and geolocation fields were
   reported as changed whenever the current and prior records held separate objects, and with a
   schema so was every unchanged picklist, and every date or time supplied as a string. The prior

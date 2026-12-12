@@ -201,12 +201,14 @@ export class Evaluator {
           if (d) return d;
         }
         // ISO datetime: "YYYY-MM-DDTHH:mm:ss", optional fractional seconds, optional Z/offset
-        const dtMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):?(\d{2}))?$/);
+        const dtMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-](\d{2}):?(\d{2}))?$/);
         if (dtMatch) {
-          const [, y, mo, day, h, mi, sec, offsetHours = '0', offsetMinutes = '0'] = dtMatch;
+          const [, y, mo, day, h, mi, sec, zone, offsetHours = '0', offsetMinutes = '0'] = dtMatch;
           // The components are only validated here; `Date` does the parsing so the offset is applied.
           if (strictUtcDate(+y!, +mo!, +day!, +h!, +mi!, +sec!) && +offsetHours <= 23 && +offsetMinutes <= 59) {
-            const d = new Date(trimmed);
+            // Without a zone `Date` would read the string as local time, so the result would depend
+            // on the host. Read it as UTC, the same as the space-separated form below.
+            const d = new Date(zone ? trimmed : trimmed + 'Z');
             if (!isNaN(d.getTime())) return markDateTime(d);
           }
         }

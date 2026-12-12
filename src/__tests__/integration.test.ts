@@ -697,4 +697,18 @@ describe('schema-based type coercion is strict', () => {
     expect(read('T', '23:59:59.999Z')).toEqual({ timeInMillis: 86399999 });
     expect(read('T', ' 01:02:03 ')).toEqual({ timeInMillis: 3723000 });
   });
+
+  it('reads a datetime without a zone as UTC, whatever the host time zone', () => {
+    const original = process.env.TZ;
+    try {
+      for (const zone of ['America/Denver', 'Asia/Kolkata', 'UTC']) {
+        process.env.TZ = zone;
+        expect((read('DT', '2024-01-15T10:00:00') as Date).toISOString()).toBe('2024-01-15T10:00:00.000Z');
+        expect((read('DT', '2024-01-15T10:00:00.250') as Date).toISOString()).toBe('2024-01-15T10:00:00.250Z');
+      }
+    } finally {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    }
+  });
 });
