@@ -14,11 +14,9 @@ const FeatureList: FeatureItem[] = [
     description: <>Logical, math, text, and date/time functions — all matching real Salesforce behavior, including edge cases.</>,
   },
   {
-    icon: '0',
-    title: 'Zero Dependencies',
-    description: (
-      <>Pure TypeScript compiled to ESM. No Node.js APIs, no runtime dependencies. Works in browsers, Node, Deno, and edge functions.</>
-    ),
+    icon: 'JS',
+    title: 'Self-contained Bundles',
+    description: <>Includes RE2JS for regular expressions. Works in browsers, Node, Deno, and edge functions.</>,
   },
   {
     icon: '{}',

@@ -8,7 +8,7 @@
 >
 > Some tests cases were extracted from [formula-engine](https://github.com/salesforce/formula-engine) to validate actual Salesforce behavior.
 
-A JavaScript/TypeScript implementation of the Salesforce formula language. Parses formula strings into an AST and evaluates them against a record context — entirely client-side, with zero dependencies.
+A JavaScript/TypeScript implementation of the Salesforce formula language. Parses formula strings into an AST and evaluates them against a record context — entirely client-side.
 
 [Documentation](https://sf-formula-parser.getjetstream.app/)
 
@@ -32,8 +32,40 @@ The implementation was built by studying the [open-source Salesforce formula eng
 - **Schema-aware validation** — pass `describeSObject().fields` directly to enable field existence checks and picklist restrictions
 - **Strict operator type checking** — arithmetic operators reject booleans and strings, matching Salesforce behavior
 - **Formatter** — `formatFormula` pretty-prints formulas Prettier-style without changing their meaning (parentheses, comments, and literals preserved)
-- **Zero dependencies** — pure TypeScript, compiles to ESM
+- **Self-contained bundles** — include RE2JS for regular expressions
 - **Browser-compatible** — no Node.js APIs required
+
+## Handling untrusted formulas
+
+Treat every string result as untrusted, including results assembled from `HYPERLINK` and `IMAGE`.
+Render plain text with `textContent`. If you need HTML, sanitize the complete result with an allowlist
+and apply your own link and image origin policy. Both functions escape their inputs and accept HTTP(S)
+and relative URLs; `HYPERLINK` also accepts `mailto:` and `tel:`. Network-path references starting with
+`//` are rejected. Link targets must be `_blank`, `_self`, `_parent` or `_top` in any letter case, and a
+blank target means `_blank`. Use `JSENCODE` only for the contents of a single- or double-quoted
+JavaScript string.
+
+Because labels are escaped, markup nested in a link label is shown as text: `HYPERLINK(url, IMAGE(...))`
+and labels containing `BR()` no longer render an image or a line break.
+
+The following fixed limits throw `FormulaError` (including `LexerError` and `ParseError`). Lengths count
+UTF-16 code units.
+
+- Source and AST text are limited to 262,144 units. Formulas allow 16,384 tokens or node visits and
+  1,024 arguments per call. Cyclic trees are rejected.
+- Nesting is limited to 128 levels: parentheses, function arguments, unary operands and right-hand
+  operands each add one. A flat operator chain such as `a & b & c` does not nest, so it is bounded
+  separately by a tree depth of 1,024, which allows 1,024 operands.
+- Each evaluation allows 16,384 steps and 262,144 units per string. Strings produced by operators and
+  functions also share a total of 4,194,304 units; field values and literals do not count towards it.
+  Evaluation checks only the branches it evaluates, while `walkAST` and `formatAST` check the whole tree.
+- `REGEX` matches the entire input using RE2 syntax. Replace lookarounds and backreferences before
+  upgrading. Patterns are limited to 512 units and inputs to 65,536. Compiled program size and
+  cumulative matching work are also bounded.
+- Formatting allows a tab width from 0 to 128, up to 1,048,576 units of output and a separate layout
+  work limit for repeated measurements.
+
+Use trusted custom functions. For a hard deadline, run evaluation in a worker that the host can terminate.
 
 ## Installation
 

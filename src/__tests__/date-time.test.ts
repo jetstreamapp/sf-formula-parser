@@ -321,3 +321,45 @@ describe('FROMUNIXTIME', () => {
     expect(evaluateFormula('FROMUNIXTIME(null)', ctx)).toBe(null);
   });
 });
+
+// Date.UTC maps years 0-99 onto 1900-1999, so these must not go through it
+describe('years below 100', () => {
+  const iso = (formula: string) => (evaluateFormula(formula, ctx) as Date).toISOString();
+
+  it('DATE keeps years 1 and 99', () => {
+    expect(iso('DATE(1, 1, 1)')).toBe('0001-01-01T00:00:00.000Z');
+    expect(iso('DATE(99, 12, 31)')).toBe('0099-12-31T00:00:00.000Z');
+    expect(iso('DATE(100, 1, 1)')).toBe('0100-01-01T00:00:00.000Z');
+    expect(iso('DATE(9999, 12, 31)')).toBe('9999-12-31T00:00:00.000Z');
+  });
+
+  it('DATE rejects year 0', () => {
+    expect(() => evaluateFormula('DATE(0, 1, 1)', ctx)).toThrow(/invalid year/);
+  });
+
+  it('DATEVALUE keeps the year and rejects year 0', () => {
+    expect(iso('DATEVALUE("0001-01-01")')).toBe('0001-01-01T00:00:00.000Z');
+    expect(iso('DATEVALUE("0099-06-15")')).toBe('0099-06-15T00:00:00.000Z');
+    expect(() => evaluateFormula('DATEVALUE("0000-01-01")', ctx)).toThrow(/invalid date/);
+  });
+
+  it('DATETIMEVALUE keeps the year and rejects year 0', () => {
+    expect(iso('DATETIMEVALUE("0050-03-04 05:06:07")')).toBe('0050-03-04T05:06:07.000Z');
+    expect(() => evaluateFormula('DATETIMEVALUE("0000-01-01 00:00:00")', ctx)).toThrow(/invalid year/);
+  });
+
+  it('TEXT pads the year so the result reads back', () => {
+    expect(evaluateFormula('TEXT(DATE(50, 1, 1))', ctx)).toBe('0050-01-01');
+    expect(evaluateFormula('TEXT(DATE(999, 12, 31))', ctx)).toBe('0999-12-31');
+    expect(evaluateFormula('TEXT(DATETIMEVALUE("0050-01-01 02:03:04"))', ctx)).toBe('0050-01-01 02:03:04Z');
+    expect(iso('DATEVALUE(TEXT(DATE(50, 1, 1)))')).toBe('0050-01-01T00:00:00.000Z');
+  });
+
+  it('date functions keep working on such dates', () => {
+    expect(evaluateFormula('YEAR(DATE(50, 1, 31))', ctx)).toBe(50);
+    expect(iso('ADDMONTHS(DATE(50, 1, 31), 1)')).toBe('0050-02-28T00:00:00.000Z');
+    expect(iso('DATEVALUE(DATETIMEVALUE("0050-03-04 05:06:07"))')).toBe('0050-03-04T00:00:00.000Z');
+    expect(evaluateFormula('DAYOFYEAR(DATE(50, 2, 1))', ctx)).toBe(32);
+    expect(evaluateFormula('ISOYEAR(DATE(50, 6, 1))', ctx)).toBe(50);
+  });
+});

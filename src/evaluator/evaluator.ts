@@ -1,14 +1,20 @@
+import { Budget, MAX_ARGS, MAX_DEPTH, MAX_EVAL_STEPS, MAX_EVAL_TEXT, MAX_REGEX_WORK, MAX_TEXT, MAX_TREE_DEPTH } from '../limits.js';
 import type { ASTNode, FunctionCallNode, UnaryExpressionNode, BinaryExpressionNode } from '../parser/ast.js';
 import type { FormulaValue, FormulaContext, FormulaRecord, EvaluationOptions, SfTime } from './context.js';
 import { isFormulaValue, isFormulaRecord } from './context.js';
 import { FormulaError } from './errors.js';
 import { FunctionRegistry } from '../functions/registry.js';
-import { isSfTime, isDate, isDateOnly, isGeoLocation, toNumber, toBoolean, toText, markDateTime } from './coercion.js';
+import { isSfTime, isDate, isDateOnly, isGeoLocation, toNumber, toBoolean, toText, markDateTime, strictUtcDate } from './coercion.js';
 import { SchemaMap, SCHEMA_SELF_KEY, markPicklist, markMultipicklist, isAnyPicklistValue, getPicklistFieldName } from './schema.js';
 
 const MS_PER_DAY = 86_400_000;
 
 export class Evaluator {
+  private depth = 0;
+  private nesting = 0;
+  private steps!: Budget;
+  private text!: Budget;
+  private regex!: Budget;
   private registry: FunctionRegistry;
   private context: FormulaContext;
   private options: EvaluationOptions;
@@ -21,8 +27,16 @@ export class Evaluator {
     this.schemaMap = options.schema ? new SchemaMap(options.schema) : null;
   }
 
+  /** Every top-level evaluation starts with full budgets; nested calls share them. */
+  private resetBudgets(): void {
+    this.steps = new Budget(MAX_EVAL_STEPS, 'Formula exceeds evaluation limit');
+    this.text = new Budget(MAX_EVAL_TEXT, 'Formula exceeds text length limit');
+    this.regex = new Budget(MAX_REGEX_WORK, 'Formula exceeds REGEX work limit');
+  }
+
   /** Public evaluation entry point — unwraps internal markers (e.g., picklist boxed strings). */
   evaluate(node: ASTNode): FormulaValue {
+    if (this.depth === 0) this.resetBudgets();
     const result = this.evaluateNode(node);
     // Unwrap boxed String from picklist markers back to primitive string
     if (isAnyPicklistValue(result)) {
@@ -32,7 +46,30 @@ export class Evaluator {
   }
 
   /** Internal evaluation — preserves picklist markers for type checking through the call chain. */
-  private evaluateNode(node: ASTNode): FormulaValue {
+  private evaluateNode(node: ASTNode, chained: boolean = false): FormulaValue {
+    // Mirrors the parser: the left operand of a binary expression extends a chain rather than nesting,
+    // so long flat chains are bounded by tree depth while everything else is bounded by nesting.
+    const nested = chained ? 0 : 1;
+    if (this.depth >= MAX_TREE_DEPTH || this.nesting + nested > MAX_DEPTH) throw new FormulaError('Formula exceeds evaluation limit');
+    this.steps.charge();
+    this.depth++;
+    this.nesting += nested;
+    try {
+      const result = this.compute(node);
+      if (typeof result === 'string' || isAnyPicklistValue(result)) {
+        const length = (result as string).length;
+        if (length > MAX_TEXT) throw new FormulaError('Formula exceeds text length limit');
+        // Field reads and literals allocate nothing, so only computed strings draw on the total.
+        if (node.type === 'FunctionCall' || node.type === 'BinaryExpression' || node.type === 'UnaryExpression') this.text.charge(length);
+      }
+      return result;
+    } finally {
+      this.depth--;
+      this.nesting -= nested;
+    }
+  }
+
+  private compute(node: ASTNode): FormulaValue {
     switch (node.type) {
       case 'NumberLiteral':
         return node.value;
@@ -55,7 +92,7 @@ export class Evaluator {
 
   // ── Field resolution ──────────────────────────────────────────────
 
-  private resolveField(parts: string[]): FormulaValue {
+  private resolveField(parts: string[], record: FormulaRecord = this.context.record): FormulaValue {
     if (parts.length === 0) return null;
 
     const first = parts[0]!;
@@ -71,12 +108,12 @@ export class Evaluator {
 
     // Single-part: direct field lookup on root object
     if (parts.length === 1) {
-      return this.lookupFieldWithSchema(this.context.record, first, SCHEMA_SELF_KEY);
+      return this.lookupFieldWithSchema(record, first, SCHEMA_SELF_KEY);
     }
 
     // Multi-part: traverse nested records, last part is the field name
     // Schema path = relationship parts joined (e.g., 'Account' or 'Contact.Account')
-    let current: FormulaRecord = this.context.record;
+    let current: FormulaRecord = record;
     for (let i = 0; i < parts.length - 1; i++) {
       const next = this.lookupRelated(current, parts[i]!);
       if (!next) return null;
@@ -151,31 +188,35 @@ export class Evaluator {
       return markMultipicklist(value, fieldNameLower);
     }
     // Coerce values to Date objects when schema declares date/datetime.
-    // Uses strict ISO-based parsing (Date.UTC) for deterministic, timezone-safe results
-    // consistent with the library's DATEVALUE/DATETIMEVALUE functions.
+    // Parsing is strict: the whole string must match and every component must be in range, so an
+    // impossible value such as "2024-02-31" is left as the string it was rather than rolled over
+    // into a different date.
     if (fieldInfo.formulaType === 'datetime' || fieldInfo.formulaType === 'date') {
       if (typeof value === 'string') {
         const trimmed = value.trim();
-        // Try date-only: "YYYY-MM-DD"
+        // Date-only "YYYY-MM-DD" stays date-only even when the schema says datetime
         const dateMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
         if (dateMatch) {
-          const d = new Date(Date.UTC(+dateMatch[1]!, +dateMatch[2]! - 1, +dateMatch[3]!));
-          if (!isNaN(d.getTime())) {
-            // Pure date input — date-only even if schema says datetime
-            return fieldInfo.formulaType === 'datetime' ? d : d;
+          const d = strictUtcDate(+dateMatch[1]!, +dateMatch[2]!, +dateMatch[3]!);
+          if (d) return d;
+        }
+        // ISO datetime: "YYYY-MM-DDTHH:mm:ss", optional fractional seconds, optional Z/offset
+        const dtMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-](\d{2}):?(\d{2}))?$/);
+        if (dtMatch) {
+          const [, y, mo, day, h, mi, sec, zone, offsetHours = '0', offsetMinutes = '0'] = dtMatch;
+          // The components are only validated here; `Date` does the parsing so the offset is applied.
+          if (strictUtcDate(+y!, +mo!, +day!, +h!, +mi!, +sec!) && +offsetHours <= 23 && +offsetMinutes <= 59) {
+            // Without a zone `Date` would read the string as local time, so the result would depend
+            // on the host. Read it as UTC, the same as the space-separated form below.
+            const d = new Date(zone ? trimmed : trimmed + 'Z');
+            if (!isNaN(d.getTime())) return markDateTime(d);
           }
         }
-        // Try ISO datetime: "YYYY-MM-DDTHH:mm:ss", optional fractional seconds, optional Z/offset
-        const dtMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?$/);
-        if (dtMatch) {
-          const d = new Date(trimmed);
-          if (!isNaN(d.getTime())) return markDateTime(d);
-        }
-        // Try space-separated datetime (Salesforce format): "YYYY-MM-DD HH:mm:ss"
+        // Space-separated datetime (Salesforce format): "YYYY-MM-DD HH:mm:ss"
         const sfMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})$/);
         if (sfMatch) {
-          const d = new Date(Date.UTC(+sfMatch[1]!, +sfMatch[2]! - 1, +sfMatch[3]!, +sfMatch[4]!, +sfMatch[5]!, +sfMatch[6]!));
-          if (!isNaN(d.getTime())) return markDateTime(d);
+          const d = strictUtcDate(+sfMatch[1]!, +sfMatch[2]!, +sfMatch[3]!, +sfMatch[4]!, +sfMatch[5]!, +sfMatch[6]!);
+          if (d) return markDateTime(d);
         }
       } else if (isDate(value)) {
         // Already a Date — ensure datetime fields are marked
@@ -186,9 +227,10 @@ export class Evaluator {
     }
     // Coerce string values to SfTime when schema declares time
     if (fieldInfo.formulaType === 'time' && typeof value === 'string') {
-      // Salesforce time format: "HH:mm:ss.SSSZ" — parse to milliseconds since midnight
-      const match = value.match(/^(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?/);
-      if (match) {
+      // Salesforce time format: "HH:mm:ss.SSSZ" — parse to milliseconds since midnight.
+      // Anything else, or a component out of range, stays a string.
+      const match = value.trim().match(/^(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?Z?$/);
+      if (match && +match[1]! <= 23 && +match[2]! <= 59 && +match[3]! <= 59) {
         // Normalize fractional seconds to milliseconds (pad/truncate to 3 digits)
         let fraction = match[4] ?? '0';
         fraction = fraction.length > 3 ? fraction.slice(0, 3) : fraction.padEnd(3, '0');
@@ -233,6 +275,7 @@ export class Evaluator {
     if (!fn) {
       throw new FormulaError(`Unknown function: ${node.name}`);
     }
+    if (node.args.length > MAX_ARGS) throw new FormulaError('Formula exceeds argument limit');
 
     // For functions that don't support picklists, wrap evaluate to reject picklist values
     const baseEvaluate = (n: ASTNode) => this.evaluateNode(n);
@@ -249,6 +292,8 @@ export class Evaluator {
         : baseEvaluate;
 
     return fn({
+      chargeRegex: work => this.regex.charge(work),
+      resolvePrior: parts => (this.context.priorRecord ? this.resolveField(parts, this.context.priorRecord) : null),
       evaluate,
       context: this.context,
       options: this.options,
@@ -301,7 +346,7 @@ export class Evaluator {
       return this.evalLogical(node);
     }
 
-    const left = this.evaluateNode(node.left);
+    const left = this.evaluateNode(node.left, true);
     const right = this.evaluateNode(node.right);
 
     // Picklist values cannot be used in any operator
@@ -649,7 +694,7 @@ export class Evaluator {
   // ── Logical ───────────────────────────────────────────────────────
 
   private evalLogical(node: BinaryExpressionNode): FormulaValue {
-    const left = this.evaluateNode(node.left);
+    const left = this.evaluateNode(node.left, true);
 
     if (node.operator === '&&') {
       // If left is null or false, return false

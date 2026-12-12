@@ -9,6 +9,13 @@ export type EvaluateFn = (node: ASTNode) => FormulaValue;
 
 export interface FunctionContext {
   evaluate: EvaluateFn;
+  /** Charge pattern matching against the enclosing evaluation's work limit. */
+  chargeRegex: (work: number) => void;
+  /**
+   * Resolve a field path against `priorRecord` the way the current record is resolved, including
+   * schema validation and typing. Null without a prior record.
+   */
+  resolvePrior: (parts: string[]) => FormulaValue;
   context: FormulaContext;
   options: EvaluationOptions;
   args: ASTNode[]; // raw AST nodes (for lazy evaluation)

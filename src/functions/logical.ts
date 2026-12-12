@@ -1,8 +1,8 @@
 import { FunctionRegistry, type FunctionContext } from './registry.js';
 import { FormulaError } from '../evaluator/errors.js';
-import { isBlank, toBoolean, toText } from '../evaluator/coercion.js';
-import type { FormulaValue, FormulaRecord } from '../evaluator/context.js';
-import { isFormulaValue, isFormulaRecord } from '../evaluator/context.js';
+import { isBlank, isDate, isGeoLocation, isSfTime, toBoolean, toText } from '../evaluator/coercion.js';
+import { isAnyPicklistValue } from '../evaluator/schema.js';
+import type { FormulaValue } from '../evaluator/context.js';
 
 // ── Helpers ────────────────────────────────────────────────────────
 
@@ -33,52 +33,19 @@ function valuesEqual(a: FormulaValue, b: FormulaValue): boolean {
 }
 
 /**
- * Look up a field value in a FormulaRecord by walking the parts array.
- * For a simple field like ["Name"], just does a case-insensitive lookup.
- * For related fields like ["Account", "Name"], traverses nested records.
+ * ISCHANGED equality: same value, not same object. Dates compare by timestamp, times by
+ * milliseconds, geolocations by coordinates, and schema-marked picklists by their text. Unlike
+ * `valuesEqual` there is no cross-type coercion, so `1` and `"1"` still count as a change.
  */
-function lookupPriorValue(record: FormulaRecord, parts: string[]): FormulaValue {
-  if (parts.length === 0) return null;
-
-  if (parts.length === 1) {
-    const lower = parts[0]!.toLowerCase();
-    for (const key of Object.keys(record)) {
-      if (key.toLowerCase() === lower) {
-        const val = record[key];
-        if (isFormulaValue(val)) return val ?? null;
-        return null;
-      }
-    }
-    return null;
-  }
-
-  // Multi-part: traverse nested records
-  let current: FormulaRecord = record;
-  for (let i = 0; i < parts.length - 1; i++) {
-    const lower = parts[i]!.toLowerCase();
-    let found: FormulaRecord | null = null;
-    for (const key of Object.keys(current)) {
-      if (key.toLowerCase() === lower) {
-        const val = current[key];
-        if (isFormulaRecord(val)) {
-          found = val;
-        }
-        break;
-      }
-    }
-    if (!found) return null;
-    current = found;
-  }
-
-  const lower = parts[parts.length - 1]!.toLowerCase();
-  for (const key of Object.keys(current)) {
-    if (key.toLowerCase() === lower) {
-      const val = current[key];
-      if (isFormulaValue(val)) return val ?? null;
-      return null;
-    }
-  }
-  return null;
+function sameValue(a: FormulaValue, b: FormulaValue): boolean {
+  // Picklist markers are boxed strings
+  if (isAnyPicklistValue(a)) a = String(a);
+  if (isAnyPicklistValue(b)) b = String(b);
+  if (a === null || b === null) return a === b;
+  if (isDate(a) && isDate(b)) return a.getTime() === b.getTime();
+  if (isSfTime(a) && isSfTime(b)) return a.timeInMillis === b.timeInMillis;
+  if (isGeoLocation(a) && isGeoLocation(b)) return a.latitude === b.latitude && a.longitude === b.longitude;
+  return a === b;
 }
 
 // ── Function implementations ───────────────────────────────────────
@@ -217,9 +184,8 @@ function isChangedFn(ctx: FunctionContext): FormulaValue {
   if (node.type !== 'FieldReference') {
     throw new FormulaError('ISCHANGED requires a field reference');
   }
-  const current = ctx.evaluate(node);
-  const prior = ctx.context.priorRecord ? lookupPriorValue(ctx.context.priorRecord, node.parts) : null;
-  return current !== prior;
+  // The prior value is resolved by the evaluator, so it gets the same schema typing as the current one.
+  return !sameValue(ctx.evaluate(node), ctx.resolvePrior(node.parts));
 }
 
 function isNewFn(ctx: FunctionContext): FormulaValue {
@@ -242,8 +208,7 @@ function priorValueFn(ctx: FunctionContext): FormulaValue {
   if (node.type !== 'FieldReference') {
     throw new FormulaError('PRIORVALUE requires a field reference');
   }
-  if (!ctx.context.priorRecord) return null;
-  return lookupPriorValue(ctx.context.priorRecord, node.parts);
+  return ctx.resolvePrior(node.parts);
 }
 
 // ── Registration ───────────────────────────────────────────────────

@@ -1,3 +1,5 @@
+import { RE2JS } from 're2js';
+import { MAX_REGEX_INPUT, MAX_REGEX_PATTERN, MAX_REGEX_PROGRAM, MAX_TEXT } from '../limits.js';
 import { FunctionRegistry, type FunctionContext } from './registry.js';
 import { FormulaError } from '../evaluator/errors.js';
 import { toNumber, toText, isSfTime, isDate, isDateOnly } from '../evaluator/coercion.js';
@@ -33,7 +35,8 @@ function padDate(n: number, width: number): string {
 }
 
 function formatDateValue(d: Date): string {
-  const y = d.getUTCFullYear();
+  // Four digits, so years below 1000 read back through DATEVALUE and DATETIMEVALUE
+  const y = padDate(d.getUTCFullYear(), 4);
   const m = padDate(d.getUTCMonth() + 1, 2);
   const day = padDate(d.getUTCDate(), 2);
 
@@ -61,8 +64,48 @@ function htmlEncode(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+function htmlUrl(url: string, allowContact: boolean = false): string {
+  // A relative reference may only contain a colon after a path, query or fragment delimiter.
+  const value = url.trim();
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code < 32 || code === 127) throw new FormulaError('Unexpected control character in URL');
+  }
+  const allowed = /^https?:\/\/[^/?#\s]/i.test(value) || (allowContact && /^(mailto|tel):/i.test(value));
+  if (value.includes('\\') || value.startsWith('//') || (/^[^/?#]*:/.test(value) && !allowed)) {
+    throw new FormulaError(allowContact ? 'Expected an HTTP(S), mailto, tel or relative URL' : 'Expected an HTTP(S) or relative URL');
+  }
+  return htmlEncode(value);
+}
+
+/**
+ * Length of `text.split(oldStr).join(newStr)` without building it. Counting stops once the result
+ * is past `MAX_TEXT`, so the return value is only exact up to that point.
+ */
+function substitutedLength(text: string, oldStr: string, newStr: string): number {
+  const growth = newStr.length - oldStr.length;
+  if (growth <= 0) return text.length;
+  // An empty search splits between every code unit
+  if (oldStr === '') return text.length + (text.length - 1) * growth;
+  let size = text.length;
+  for (let pos = text.indexOf(oldStr); pos !== -1 && size <= MAX_TEXT; pos = text.indexOf(oldStr, pos + oldStr.length)) {
+    size += growth;
+  }
+  return size;
+}
+
 function jsEncode(text: string): string {
-  return text.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r');
+  return text
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/'/g, "\\'")
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/[\u2028\u2029]/g, unicodeEscape);
+}
+
+function unicodeEscape(ch: string): string {
+  return '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0');
 }
 
 /**
@@ -166,8 +209,10 @@ export function registerTextFunctions(registry: FunctionRegistry): void {
     const url = toText(ctx.evaluate(ctx.args[0]!));
     if (url === null) return null;
     const label = toText(ctx.evaluate(ctx.args[1]!)) ?? '';
-    const target = ctx.args.length > 2 ? (toText(ctx.evaluate(ctx.args[2]!)) ?? '_blank') : '_blank';
-    return `<a href="${url}" target="${target}">${label}</a>`;
+    // Target keywords are case-insensitive in HTML, and a blank target means the default.
+    const target = (ctx.args.length > 2 ? (toText(ctx.evaluate(ctx.args[2]!)) ?? '') : '').toLowerCase() || '_blank';
+    if (!['_blank', '_self', '_parent', '_top'].includes(target)) throw new FormulaError('Invalid HYPERLINK target');
+    return `<a href="${htmlUrl(url, true)}" target="${target}">${htmlEncode(label)}</a>`;
   });
 
   // 9. IMAGE(url, alt, [height, width])
@@ -177,16 +222,12 @@ export function registerTextFunctions(registry: FunctionRegistry): void {
     const url = toText(ctx.evaluate(ctx.args[0]!));
     if (url === null) return null;
     const alt = toText(ctx.evaluate(ctx.args[1]!)) ?? '';
-    if (ctx.args.length > 2) {
-      const height = toNumber(ctx.evaluate(ctx.args[2]!));
-      const width = ctx.args.length > 3 ? toNumber(ctx.evaluate(ctx.args[3]!)) : null;
-      let tag = `<img src="${url}" alt="${alt}"`;
-      if (height !== null) tag += ` height="${height}"`;
-      if (width !== null) tag += ` width="${width}"`;
-      tag += '>';
-      return tag;
-    }
-    return `<img src="${url}" alt="${alt}">`;
+    let tag = `<img src="${htmlUrl(url)}" alt="${htmlEncode(alt)}"`;
+    const height = ctx.args.length > 2 ? toNumber(ctx.evaluate(ctx.args[2]!)) : null;
+    const width = ctx.args.length > 3 ? toNumber(ctx.evaluate(ctx.args[3]!)) : null;
+    if (height !== null) tag += ` height="${height}"`;
+    if (width !== null) tag += ` width="${width}"`;
+    return tag + '>';
   });
 
   // 10. INCLUDES(multiSelectField, value)
@@ -215,7 +256,7 @@ export function registerTextFunctions(registry: FunctionRegistry): void {
       throw new FormulaError("Incorrect number of parameters for function 'JSENCODE()'. Expected 1, received " + ctx.args.length);
     const text = toText(ctx.evaluate(ctx.args[0]!));
     if (text === null) return null;
-    return jsEncode(text);
+    return jsEncode(text).replace(/[<>&]/g, unicodeEscape);
   });
 
   // 13. JSINHTMLENCODE(text)
@@ -323,7 +364,7 @@ export function registerTextFunctions(registry: FunctionRegistry): void {
     const oldStr = toText(ctx.evaluate(ctx.args[1]!));
     if (oldStr === null) return null;
     const newStr = toText(ctx.evaluate(ctx.args[2]!)) ?? '';
-    // Replace all occurrences
+    if (substitutedLength(text, oldStr, newStr) > MAX_TEXT) throw new FormulaError('SUBSTITUTE exceeds text length limit');
     return text.split(oldStr).join(newStr);
   });
 
@@ -440,7 +481,16 @@ export function registerTextFunctions(registry: FunctionRegistry): void {
     const patternVal = ctx.evaluate(ctx.args[1]!);
     const t = toText(textVal) ?? '';
     const p = toText(patternVal) ?? '';
-    const fullPattern = p === '' ? '^$' : `^(?:${p})$`;
-    return new RegExp(fullPattern).test(t);
+    if (p.length > MAX_REGEX_PATTERN || t.length > MAX_REGEX_INPUT) throw new FormulaError('REGEX exceeds pattern or input length limit');
+    let regex: RE2JS;
+    try {
+      regex = RE2JS.compile(p);
+    } catch {
+      throw new FormulaError('Invalid or unsupported REGEX pattern');
+    }
+    const programSize = regex.programSize();
+    if (programSize > MAX_REGEX_PROGRAM) throw new FormulaError('REGEX exceeds program size limit');
+    ctx.chargeRegex(programSize * (t.length + 1));
+    return regex.matches(t);
   });
 }

@@ -1,3 +1,4 @@
+import { MAX_DEPTH, MAX_ARGS, MAX_TOKENS, MAX_TREE_DEPTH } from '../limits.js';
 import { Token, TokenType } from '../lexer/tokens.js';
 import { ParseError } from '../evaluator/errors.js';
 import { getBindingPower, UNARY_BP } from './precedence.js';
@@ -10,10 +11,30 @@ import { getBindingPower, UNARY_BP } from './precedence.js';
  * `FormatParser` builds the comment-carrying `FmtNode`. Add a new operator or prefix form
  * here and both trees pick it up.
  */
-export abstract class PrattParser<TNode> {
+export abstract class PrattParser<TNode extends object> {
   protected pos = 0;
 
-  constructor(protected readonly tokens: Token[]) {}
+  private nesting = 0;
+  private readonly heights = new WeakMap<TNode, number>();
+
+  constructor(protected readonly tokens: Token[]) {
+    if (tokens.length > MAX_TOKENS + 1) throw new ParseError('Formula exceeds token limit', 1, 1);
+  }
+
+  private limit(message: string): never {
+    const { line, column } = this.current();
+    throw new ParseError(message, line, column);
+  }
+
+  // Left-associative chains grow the tree without growing the parser stack, so tree height has its
+  // own, larger bound than nesting.
+  private branch(node: TNode, children: TNode[]): TNode {
+    let height = 1;
+    for (const child of children) height = Math.max(height, 1 + (this.heights.get(child) ?? 1));
+    if (height > MAX_TREE_DEPTH) this.limit('Formula exceeds tree depth limit');
+    this.heights.set(node, height);
+    return node;
+  }
 
   /** Parse a complete formula, requiring the whole token stream to be consumed. */
   parse(): TNode {
@@ -23,6 +44,16 @@ export abstract class PrattParser<TNode> {
   }
 
   parseExpression(minBp: number): TNode {
+    if (this.nesting >= MAX_DEPTH) this.limit('Formula exceeds nesting limit');
+    this.nesting++;
+    try {
+      return this.readExpression(minBp);
+    } finally {
+      this.nesting--;
+    }
+  }
+
+  private readExpression(minBp: number): TNode {
     let left = this.parsePrefix();
 
     while (true) {
@@ -34,7 +65,7 @@ export abstract class PrattParser<TNode> {
 
       this.advance(left);
       const right = this.parseExpression(rightBp);
-      left = this.binary(token, leftBp, left, right);
+      left = this.branch(this.binary(token, leftBp, left, right), [left, right]);
     }
 
     return left;
@@ -73,22 +104,21 @@ export abstract class PrattParser<TNode> {
       case TokenType.Not:
         // NOT can be a function call NOT(...) or a unary prefix operator
         this.advance();
-        node =
-          this.current().type === TokenType.LeftParen ? this.parseFunctionCall('NOT') : this.unary('NOT', this.parseExpression(UNARY_BP));
+        node = this.current().type === TokenType.LeftParen ? this.parseFunctionCall('NOT') : this.parseUnary('NOT');
         break;
 
       case TokenType.Bang:
       case TokenType.Minus:
       case TokenType.Plus:
         this.advance();
-        node = this.unary(token.value, this.parseExpression(UNARY_BP));
+        node = this.parseUnary(token.value);
         break;
 
       case TokenType.LeftParen: {
         this.advance();
         const inner = this.parseExpression(0);
         this.expect(TokenType.RightParen, inner);
-        node = this.paren(inner);
+        node = this.branch(this.paren(inner), [inner]);
         break;
       }
 
@@ -97,6 +127,11 @@ export abstract class PrattParser<TNode> {
     }
 
     return node;
+  }
+
+  private parseUnary(operator: string): TNode {
+    const operand = this.parseExpression(UNARY_BP);
+    return this.branch(this.unary(operator, operand), [operand]);
   }
 
   protected parseFunctionCall(name: string): TNode {
@@ -108,6 +143,7 @@ export abstract class PrattParser<TNode> {
     if (this.current().type !== TokenType.RightParen) {
       args.push(this.parseExpression(0));
       while (this.current().type === TokenType.Comma) {
+        if (args.length >= MAX_ARGS) this.limit('Formula exceeds argument limit');
         this.advance(args[args.length - 1]);
         args.push(this.parseExpression(0));
       }
@@ -115,7 +151,7 @@ export abstract class PrattParser<TNode> {
     } else {
       this.expect(TokenType.RightParen);
     }
-    return this.call(name, args);
+    return this.branch(this.call(name, args), args);
   }
 
   protected current(): Token {

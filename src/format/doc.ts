@@ -1,3 +1,6 @@
+import { FormulaError } from '../evaluator/errors.js';
+import { Budget, MAX_DOC_DEPTH, MAX_LAYOUT_WORK, MAX_OUTPUT, MAX_TAB_WIDTH } from '../limits.js';
+
 /**
  * Minimal Wadler/Prettier-style document IR and printer.
  *
@@ -76,13 +79,15 @@ interface Command {
 }
 
 /** Mark every group that (transitively) contains a hard line as broken. Returns whether `doc` contains one. */
-function propagateBreaks(doc: Doc): boolean {
+function propagateBreaks(doc: Doc, budget: Budget, depth = 0): boolean {
+  if (depth > MAX_DOC_DEPTH) throw new FormulaError('Formula exceeds document depth limit');
+  budget.charge();
   if (typeof doc === 'string') return false;
   if (Array.isArray(doc)) {
     // Evaluate every child so nested groups get marked even after the first hard line.
     let hasHard = false;
     for (const child of doc) {
-      if (propagateBreaks(child)) hasHard = true;
+      if (propagateBreaks(child, budget, depth + 1)) hasHard = true;
     }
     return hasHard;
   }
@@ -90,9 +95,9 @@ function propagateBreaks(doc: Doc): boolean {
     case 'line':
       return doc.hard === true;
     case 'indent':
-      return propagateBreaks(doc.contents);
+      return propagateBreaks(doc.contents, budget, depth + 1);
     case 'group': {
-      const hasHard = propagateBreaks(doc.contents);
+      const hasHard = propagateBreaks(doc.contents, budget, depth + 1);
       if (hasHard) doc.break = true;
       return hasHard;
     }
@@ -104,7 +109,7 @@ function propagateBreaks(doc: Doc): boolean {
  * `rest` (the printer's remaining stack, innermost last) until a newline is reached, so
  * text that follows the group on the same line (a trailing `,` or `)`) counts against it.
  */
-function fits(next: Command, rest: Command[], width: number, tabWidth: number): boolean {
+function fits(next: Command, rest: Command[], width: number, tabWidth: number, budget: Budget): boolean {
   const cmds: Command[] = [next];
   let restIndex = rest.length;
 
@@ -116,6 +121,7 @@ function fits(next: Command, rest: Command[], width: number, tabWidth: number): 
     }
     const { mode, doc, indent: ind } = cmds.pop()!;
 
+    budget.charge(typeof doc === 'string' || Array.isArray(doc) ? doc.length + 1 : 1);
     if (typeof doc === 'string') {
       const { head, hasNewline } = measureText(doc, tabWidth);
       width -= head;
@@ -189,9 +195,16 @@ function trimTrailingWhitespace(out: string[]): void {
 
 export function printDoc(doc: Doc, options: PrintDocOptions): string {
   const { printWidth, tabWidth, useTabs } = options;
-  propagateBreaks(doc);
+  if (!Number.isSafeInteger(tabWidth) || tabWidth < 0 || tabWidth > MAX_TAB_WIDTH) throw new FormulaError('Invalid tabWidth');
+  const budget = new Budget(MAX_LAYOUT_WORK, 'Formula exceeds layout work limit');
+  propagateBreaks(doc, budget);
 
   const out: string[] = [];
+  const output = new Budget(MAX_OUTPUT, 'Formula exceeds formatted output limit');
+  function emit(chunk: string): void {
+    output.charge(chunk.length);
+    out.push(chunk);
+  }
   const cmds: Command[] = [{ indent: 0, mode: MODE_BREAK, doc }];
   let pos = 0;
 
@@ -199,7 +212,7 @@ export function printDoc(doc: Doc, options: PrintDocOptions): string {
     const { indent: ind, mode, doc: current } = cmds.pop()!;
 
     if (typeof current === 'string') {
-      out.push(current);
+      emit(current);
       const { tail, hasNewline } = measureText(current, tabWidth);
       pos = hasNewline ? tail : pos + tail;
     } else if (Array.isArray(current)) {
@@ -213,7 +226,7 @@ export function printDoc(doc: Doc, options: PrintDocOptions): string {
         cmds.push({ indent: ind, mode: MODE_FLAT, doc: current.contents });
       } else {
         const flat: Command = { indent: ind, mode: MODE_FLAT, doc: current.contents };
-        if (!current.break && fits(flat, cmds, printWidth - pos, tabWidth)) {
+        if (!current.break && fits(flat, cmds, printWidth - pos, tabWidth, budget)) {
           cmds.push(flat);
         } else {
           cmds.push({ indent: ind, mode: MODE_BREAK, doc: current.contents });
@@ -221,17 +234,17 @@ export function printDoc(doc: Doc, options: PrintDocOptions): string {
       }
     } else if (mode === MODE_FLAT && !current.hard) {
       if (!current.soft) {
-        out.push(' ');
+        emit(' ');
         pos += 1;
       }
     } else {
       trimTrailingWhitespace(out);
       if (current.literal) {
-        out.push('\n');
+        emit('\n');
         pos = 0;
       } else {
         const indentation = useTabs ? '\t'.repeat(ind) : ' '.repeat(ind * tabWidth);
-        out.push('\n' + indentation);
+        emit('\n' + indentation);
         pos = ind * tabWidth;
       }
     }

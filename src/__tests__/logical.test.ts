@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { evaluateFormula } from '../index.js';
 import type { FormulaContext } from '../index.js';
+import type { FieldSchema } from '../evaluator/schema.js';
 
 const emptyCtx: FormulaContext = { record: {} };
 
@@ -323,6 +324,102 @@ describe('ISCHANGED', () => {
     };
     expect(eval_('ISCHANGED(MissingField)', ctx)).toBe(false);
   });
+
+  it('compares dates, times and geolocations by value, not identity', () => {
+    const ctx: FormulaContext = {
+      record: {
+        D: new Date('2024-01-15T00:00:00Z'),
+        T: { timeInMillis: 3600000 },
+        G: { latitude: 1.5, longitude: 2.5 },
+      },
+      priorRecord: {
+        D: new Date('2024-01-15T00:00:00Z'),
+        T: { timeInMillis: 3600000 },
+        G: { latitude: 1.5, longitude: 2.5 },
+      },
+    };
+    expect(eval_('ISCHANGED(D)', ctx)).toBe(false);
+    expect(eval_('ISCHANGED(T)', ctx)).toBe(false);
+    expect(eval_('ISCHANGED(G)', ctx)).toBe(false);
+  });
+
+  it('still reports dates, times and geolocations that differ', () => {
+    const ctx: FormulaContext = {
+      record: {
+        D: new Date('2024-01-16T00:00:00Z'),
+        T: { timeInMillis: 3600001 },
+        G: { latitude: 1.5, longitude: 2.6 },
+        H: { latitude: 1.6, longitude: 2.5 },
+      },
+      priorRecord: {
+        D: new Date('2024-01-15T00:00:00Z'),
+        T: { timeInMillis: 3600000 },
+        G: { latitude: 1.5, longitude: 2.5 },
+        H: { latitude: 1.5, longitude: 2.5 },
+      },
+    };
+    expect(eval_('ISCHANGED(D)', ctx)).toBe(true);
+    expect(eval_('ISCHANGED(T)', ctx)).toBe(true);
+    expect(eval_('ISCHANGED(G)', ctx)).toBe(true);
+    expect(eval_('ISCHANGED(H)', ctx)).toBe(true);
+  });
+
+  it('does not coerce across types', () => {
+    expect(eval_('ISCHANGED(N)', { record: { N: 1 }, priorRecord: { N: '1' } })).toBe(true);
+    expect(eval_('ISCHANGED(N)', { record: { N: null }, priorRecord: { N: 0 } })).toBe(true);
+  });
+
+  describe('with a schema', () => {
+    const schema: FieldSchema[] = [
+      { name: 'Status', type: 'picklist' },
+      { name: 'Tags', type: 'multipicklist' },
+      { name: 'CloseDate', type: 'date' },
+      { name: 'CreatedDate', type: 'datetime' },
+      { name: 'StartTime', type: 'time' },
+    ];
+    const record = {
+      Status: 'Open',
+      Tags: 'a;b',
+      CloseDate: '2024-06-15',
+      CreatedDate: '2024-01-15T12:00:00.000Z',
+      StartTime: '13:30:00.000Z',
+    };
+    const changed = (field: string, priorRecord: FormulaContext['priorRecord']) =>
+      evaluateFormula(`ISCHANGED(${field})`, { record, priorRecord }, { schema });
+
+    it('is false for unchanged picklist, date, datetime and time fields', () => {
+      for (const field of Object.keys(record)) {
+        expect(changed(field, { ...record })).toBe(false);
+      }
+    });
+
+    it('is false when the same instant is written differently', () => {
+      expect(changed('CreatedDate', { CreatedDate: '2024-01-15 12:00:00' })).toBe(false);
+      expect(changed('CloseDate', { CloseDate: new Date('2024-06-15T00:00:00Z') })).toBe(false);
+      expect(changed('StartTime', { StartTime: '13:30:00' })).toBe(false);
+    });
+
+    it('is true when the value differs', () => {
+      expect(changed('Status', { Status: 'Closed' })).toBe(true);
+      expect(changed('Tags', { Tags: 'a' })).toBe(true);
+      expect(changed('CloseDate', { CloseDate: '2024-06-16' })).toBe(true);
+      expect(changed('StartTime', { StartTime: '13:30:01.000Z' })).toBe(true);
+    });
+
+    it('is true without a prior record', () => {
+      expect(changed('Status', undefined)).toBe(true);
+    });
+
+    it('resolves related fields on the prior record', () => {
+      const related = { $record: [{ name: 'Name', type: 'string' as const }], Account: [{ name: 'Rating', type: 'picklist' as const }] };
+      const ctx: FormulaContext = { record: { Account: { Rating: 'Hot' } }, priorRecord: { Account: { Rating: 'Hot' } } };
+      expect(evaluateFormula('ISCHANGED(Account.Rating)', ctx, { schema: related })).toBe(false);
+      ctx.priorRecord = { Account: { Rating: 'Cold' } };
+      expect(evaluateFormula('ISCHANGED(Account.Rating)', ctx, { schema: related })).toBe(true);
+      ctx.priorRecord = {};
+      expect(evaluateFormula('ISCHANGED(Account.Rating)', ctx, { schema: related })).toBe(true);
+    });
+  });
 });
 
 // ── PRIORVALUE ─────────────────────────────────────────────────────
@@ -357,5 +454,44 @@ describe('PRIORVALUE', () => {
       priorRecord: { status: 'Old' },
     };
     expect(eval_('PRIORVALUE(Status)', ctx)).toBe('Old');
+  });
+
+  it('resolves related fields and returns null when the relationship is missing', () => {
+    const record = { Account: { Name: 'New' } };
+    expect(eval_('PRIORVALUE(Account.Name)', { record, priorRecord: { account: { name: 'Old' } } })).toBe('Old');
+    expect(eval_('PRIORVALUE(Account.Name)', { record, priorRecord: {} })).toBeNull();
+    expect(eval_('PRIORVALUE(Account.Name)', { record, priorRecord: { Account: 'not a record' } })).toBeNull();
+  });
+
+  describe('with a schema', () => {
+    const schema: FieldSchema[] = [
+      { name: 'Status', type: 'picklist' },
+      { name: 'CloseDate', type: 'date' },
+      { name: 'CreatedDate', type: 'datetime' },
+      { name: 'StartTime', type: 'time' },
+    ];
+    const ctx: FormulaContext = {
+      record: { Status: 'Closed', CloseDate: '2024-06-18', CreatedDate: '2024-01-16T12:00:00Z', StartTime: '13:30:00.000Z' },
+      priorRecord: { Status: 'Open', CloseDate: '2024-06-15', CreatedDate: '2024-01-15 12:00:00', StartTime: '12:30:00.000Z' },
+    };
+    const run = (formula: string) => evaluateFormula(formula, ctx, { schema });
+
+    it('types prior dates, datetimes and times like the current value', () => {
+      expect(run('CloseDate - PRIORVALUE(CloseDate)')).toBe(3);
+      expect(run('CreatedDate - PRIORVALUE(CreatedDate)')).toBe(1);
+      expect(run('HOUR(PRIORVALUE(StartTime))')).toBe(12);
+      expect(run('YEAR(PRIORVALUE(CloseDate))')).toBe(2024);
+    });
+
+    it('treats a prior picklist value as a picklist', () => {
+      expect(run('PRIORVALUE(Status)')).toBe('Open');
+      expect(run('TEXT(PRIORVALUE(Status))')).toBe('Open');
+      expect(run('ISPICKVAL(PRIORVALUE(Status), "Open")')).toBe(true);
+      expect(() => run('PRIORVALUE(Status) = "Open"')).toThrow();
+    });
+
+    it('rejects a field that is not in the schema', () => {
+      expect(() => run('PRIORVALUE(Missing)')).toThrow(/does not exist/);
+    });
   });
 });

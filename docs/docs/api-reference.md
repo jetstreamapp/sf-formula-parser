@@ -181,7 +181,7 @@ formatAST(ast);
 | `node`    | `ASTNode`       | The root AST node to print                     |
 | `options` | `FormatOptions` | Optional `printWidth` / `tabWidth` / `useTabs` |
 
-**Returns:** `string` — the formatted formula.
+**Returns:** `string` — the formatted formula. Throws `FormulaError` for a cyclic tree or one that exceeds the [limits](/docs/error-handling#limits).
 
 ---
 
@@ -210,6 +210,8 @@ walkAST(ast, node => {
 | `node`    | `ASTNode`                 | The root AST node to start walking |
 | `visitor` | `(node: ASTNode) => void` | Callback invoked on each node      |
 
+A subtree referenced from several places is visited once per reference. Throws `FormulaError` for a cyclic tree, or one with more than 16,384 node visits, a depth above 1,024 or a call with more than 1,024 arguments. See [Limits](/docs/error-handling#limits).
+
 ---
 
 ## Classes
@@ -237,6 +239,19 @@ registry.register('DOUBLE', ctx => {
 | `register(name, fn)` | Register a function by name                               |
 | `get(name)`          | Get a function by name (returns `undefined` if not found) |
 | `has(name)`          | Check if a function is registered                         |
+
+A registered function receives a `FunctionContext`:
+
+| Member         | Type                                | Description                                                                                                                              |
+| -------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `args`         | `ASTNode[]`                         | The unevaluated argument nodes, so a function can evaluate lazily                                                                        |
+| `evaluate`     | `(node: ASTNode) => FormulaValue`   | Evaluate an argument. Each call draws on the enclosing evaluation's [limits](/docs/error-handling#limits)                                |
+| `context`      | `FormulaContext`                    | The record context                                                                                                                       |
+| `options`      | `EvaluationOptions`                 | The evaluation options                                                                                                                   |
+| `chargeRegex`  | `(work: number) => void`            | Charge pattern-matching work against the evaluation's `REGEX` work limit; throws when exceeded                                           |
+| `resolvePrior` | `(parts: string[]) => FormulaValue` | Resolve a field path against `priorRecord` with the same schema validation and typing as the current record; null without a prior record |
+
+Custom functions run with the host's privileges and are not bounded beyond the calls they make to `evaluate`, so register only trusted code.
 
 ---
 
@@ -326,11 +341,11 @@ interface FormatOptions {
 
 Options for [`formatFormula`](#formatformulaformula-options) and [`formatAST`](#formatastnode-options). See [Formatting](/docs/formatting).
 
-| Option       | Type      | Default | Description                                                                                              |
-| ------------ | --------- | ------- | -------------------------------------------------------------------------------------------------------- |
-| `printWidth` | `number`  | `80`    | Preferred maximum line width. Constructs that fit stay on one line; longer ones break one item per line. |
-| `tabWidth`   | `number`  | `2`     | Spaces per indentation level (also the visual width of a tab when `useTabs` is set).                     |
-| `useTabs`    | `boolean` | `false` | Indent with tabs instead of spaces.                                                                      |
+| Option       | Type      | Default | Description                                                                                                                                         |
+| ------------ | --------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `printWidth` | `number`  | `80`    | Preferred maximum line width. Constructs that fit stay on one line; longer ones break one item per line.                                            |
+| `tabWidth`   | `number`  | `2`     | Spaces per indentation level (also the visual width of a tab when `useTabs` is set). An integer from 0 to 128; anything else throws `FormulaError`. |
+| `useTabs`    | `boolean` | `false` | Indent with tabs instead of spaces.                                                                                                                 |
 
 ### `FormulaReturnType`
 

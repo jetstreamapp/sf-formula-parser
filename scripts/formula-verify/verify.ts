@@ -40,6 +40,18 @@ interface TestResult {
   error?: string;
 }
 
+interface SfApexRunResponse {
+  status?: number;
+  message?: string;
+  result?: {
+    success?: boolean;
+    compiled?: boolean;
+    compileProblem?: string;
+    exceptionMessage?: string;
+    logs?: string;
+  };
+}
+
 async function main() {
   // 1. Load formulas
   const formulas: { tests: FormulaTest[] } = JSON.parse(readFileSync(resolve(__dirname, 'formulas.json'), 'utf-8'));
@@ -72,17 +84,18 @@ async function main() {
       maxBuffer: 10 * 1024 * 1024,
     });
   } catch (e: unknown) {
-    // sf apex run may exit non-zero but still have output
+    // A failed run still reports why as JSON on stdout; parseSfResults turns that into an error
     sfOutput = (e as { stdout?: string }).stdout ?? '';
     if (!sfOutput) {
-      console.error('Failed to run Apex. Make sure you are authenticated:');
-      console.error('   sf org login web');
-      process.exit(1);
+      throw new Error('Failed to run Apex. Make sure you are authenticated:\n   sf org login web', { cause: e });
     }
   }
 
   // 4. Parse SF results from debug log
   const sfResults = parseSfResults(sfOutput);
+  if (active.length > 0 && sfResults.size === 0) {
+    throw new Error('The Apex run produced no formula results, so there is nothing to compare against.');
+  }
 
   // 5. Run formulas through our parser
   // Dynamic import since formula-parser is ESM
@@ -126,33 +139,41 @@ async function main() {
 
   // 6. Output report
   printReport(results);
+
+  // A formula Salesforce never reported on was not verified, whatever the rest of the report says
+  const notRun = results.filter(r => r.sfResult === 'NOT_RUN');
+  if (notRun.length > 0) {
+    throw new Error(`${notRun.length} formula(s) returned no result from Salesforce: ${notRun.map(r => r.id).join(', ')}`);
+  }
 }
 
-function parseSfResults(output: string): Map<string, string> {
-  const results = new Map<string, string>();
-
+/**
+ * Read `<id>=<result>` markers out of the `sf apex run --json` response.
+ *
+ * Throws when the CLI reports that the run failed (not authenticated, compile error, uncaught
+ * exception) rather than returning an empty map, which would read as every formula being "not run".
+ */
+export function parseSfResults(output: string): Map<string, string> {
+  let json: SfApexRunResponse;
   try {
-    const json = JSON.parse(output);
-    const logs: string = json?.result?.logs ?? '';
-    const lines = logs.split('\n');
-
-    for (const line of lines) {
-      const match = line.match(/###FORMULA_RESULT### (.+?)=(.+)/);
-      if (match) {
-        results.set(match[1]!, match[2]!);
-      }
-    }
+    json = JSON.parse(output);
   } catch {
-    // Try to parse raw output as debug log
-    const lines = output.split('\n');
-    for (const line of lines) {
-      const match = line.match(/###FORMULA_RESULT### (.+?)=(.+)/);
-      if (match) {
-        results.set(match[1]!, match[2]!);
-      }
-    }
+    throw new Error(`Could not read the Salesforce CLI response as JSON: ${output.slice(0, 200)}`);
   }
 
+  const result = json?.result;
+  if (json?.status !== 0 || !result || result.success === false || result.compiled === false) {
+    const reason = result?.compileProblem || result?.exceptionMessage || json?.message || 'no reason given';
+    throw new Error(`Salesforce did not run the Apex script: ${reason}`);
+  }
+
+  const results = new Map<string, string>();
+  for (const line of (result.logs ?? '').split('\n')) {
+    const match = line.match(/###FORMULA_RESULT### (.+?)=(.+)/);
+    if (match) {
+      results.set(match[1]!, match[2]!);
+    }
+  }
   return results;
 }
 
@@ -231,4 +252,10 @@ function printReport(results: TestResult[]) {
   console.log(`Full results written to: ${outFile}\n`);
 }
 
-main().catch(console.error);
+// Only run when invoked directly, so the helpers above can be imported by tests
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error: unknown) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
