@@ -15,7 +15,7 @@ FormulaError
 └── ParseError    — syntax errors (missing parens, invalid expressions)
 ```
 
-Runtime evaluation errors (division by zero, type mismatches) throw the base `FormulaError`.
+Runtime evaluation errors (division by zero, type mismatches) throw the base `FormulaError`, as do the [limits](#limits) on evaluation, tree walking and formatting.
 
 ## Catching Errors
 
@@ -132,6 +132,43 @@ evaluateFormula('ABS()', { record: {} });
 evaluateFormula('IF(true)', { record: {} });
 // FormulaError: Incorrect number of parameters for function 'IF()'. Expected 2-3, received 1
 ```
+
+### Limits exceeded
+
+```typescript
+evaluateFormula('('.repeat(200) + '1' + ')'.repeat(200), { record: {} });
+// ParseError: Formula exceeds nesting limit at line 1, column 129
+
+evaluateFormula('REGEX(Name, "(?=a)a")', { record: { Name: 'a' } });
+// FormulaError: Invalid or unsupported REGEX pattern
+```
+
+## Limits
+
+Every entry point enforces fixed limits so that a hostile or accidental formula fails with an error instead of exhausting memory, the call stack or CPU time. Exceeding one throws `FormulaError` — `LexerError` or `ParseError` when it is detected while reading the source. Lengths count UTF-16 code units.
+
+| Limit                                  | Value        | Applies to                                                                        |
+| -------------------------------------- | ------------ | --------------------------------------------------------------------------------- |
+| Source length                          | 262,144      | Lexing                                                                            |
+| Tokens                                 | 16,384       | Lexing and parsing                                                                |
+| Nesting                                | 128          | Parsing and evaluation                                                            |
+| Tree depth                             | 1,024        | Parsing, `walkAST`, `formatAST` and evaluation                                    |
+| Arguments per call                     | 1,024        | Parsing, `walkAST`, `formatAST` and evaluation                                    |
+| Node visits                            | 16,384       | `walkAST`, `formatAST`, `extractFields`                                           |
+| AST text (names, strings, field paths) | 262,144      | `formatAST`                                                                       |
+| Evaluation steps                       | 16,384       | Each top-level `evaluate` call                                                    |
+| Length of one string                   | 262,144      | Every string value during evaluation                                              |
+| Total computed string length           | 4,194,304    | Strings produced by operators and functions during one evaluation                 |
+| `REGEX` pattern / input length         | 512 / 65,536 | Each `REGEX` call; compiled program size and total matching work are also bounded |
+| Formatted output                       | 1,048,576    | `formatFormula` and `formatAST`, which also bound layout work                     |
+
+**Nesting versus tree depth.** Parentheses, function arguments, unary operands and right-hand operands each add a level of nesting. A flat operator chain such as `a & b & c` builds a deep tree without nesting, so it is bounded only by the tree depth, which allows 1,024 operands.
+
+**Steps.** Each node evaluated costs one step, so only the branches that run are counted — the untaken side of an `IF` is free. Evaluation likewise checks only what it evaluates, while `walkAST` and `formatAST` check the whole tree, including for cycles.
+
+**Strings.** Field values and literals are checked against the per-string limit but do not count towards the total; only strings built by operators and functions do.
+
+These limits bound work, not wall-clock time. For a hard deadline, run evaluation in a worker that the host can terminate. Treat every string result as untrusted when rendering it — see [HTML Generation](/docs/functions/text#html-generation).
 
 ## Best Practices
 

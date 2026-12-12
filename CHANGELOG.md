@@ -4,6 +4,57 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- `REGEX` now uses bundled RE2JS for full-string matching. Lookarounds, backreferences and other unsupported patterns throw `FormulaError`.
+- Parsing, walking, evaluation and formatting reject excessive input, nesting, work and output. See the README for limits.
+- `HYPERLINK` and `IMAGE` escape HTML and reject unsupported URLs and link targets. `HYPERLINK` accepts HTTP(S), `mailto:`, `tel:` and relative URLs; `IMAGE` accepts HTTP(S) and relative URLs. `JSENCODE` also escapes markup characters and Unicode line separators.
+- `HYPERLINK` escapes its label, so nested markup such as `HYPERLINK(url, IMAGE(...))` or a label containing `BR()` is now shown as text.
+- `FunctionContext` has required `chargeRegex` and `resolvePrior` members. Code that builds a `FunctionContext` by hand must supply them.
+- With a schema, `PRIORVALUE` returns the prior value typed like the current one: a date, datetime or time string becomes that value, a field missing from the schema throws, and a picklist field must go through `TEXT()` or `ISPICKVAL()`, so `PRIORVALUE(Status) = "Open"` now throws. Without a schema it is unchanged.
+
+### Security
+
+- Restrict the release job to the main branch and check `SUBSTITUTE` output size before allocation.
+- **The release workflow validates its inputs before any credential is created.** The `version`
+  input was passed to release-it as a bare argument, and release-it runs `--hooks.*=<command>`
+  options in a shell, so anyone able to dispatch the workflow could run commands with the release
+  token. The input must now be `auto`, `major`, `minor`, `patch` or `x.y.z`, and is passed as
+  `--increment=<value>`. The workflow also refuses to run from any ref but the default branch.
+
+### Fixed
+
+- **`npm run release` releases the commit it verified.** The branch could move while the
+  confirmation prompt was open, and the workflow would then publish the newer commit under a
+  version derived from the older changelog. The branch is now re-checked after the prompt and the
+  commit is passed to the workflow, which fails if the branch has moved past it.
+- **`npm run release` watches its own run.** It took the newest run that appeared after
+  dispatching, which could be someone else's. Each dispatch now carries a correlation id that is
+  shown in the run name and matched exactly. Releases are also limited to one at a time.
+- **Years 1 to 99 are no longer shifted into 1901 to 1999.** `DATE(50, 1, 1)`, `DATEVALUE("0050-01-01")`
+  and `DATETIMEVALUE` returned a date in 1950, and date functions applied to such a date
+  (`ADDMONTHS`, `DATEVALUE` of a datetime, `ISOWEEK`, `DAYOFYEAR`) shifted it too. `DATEVALUE` and
+  `DATETIMEVALUE` now reject year 0, as `DATE` already did.
+- **Schema date, datetime and time fields no longer turn an impossible value into a different one.**
+  A record value such as `2024-02-31`, `2024-01-15 24:00:00` or the time `25:00:00` was rolled over
+  into another date or time, and a time with trailing text was accepted. Such values are now left
+  as the string they were, the same as any other text that is not a date or time.
+- **`ISCHANGED` compares by value.** Unchanged date, datetime, time and geolocation fields were
+  reported as changed whenever the current and prior records held separate objects, and with a
+  schema so was every unchanged picklist, and every date or time supplied as a string. The prior
+  value is now given the same schema typing as the current one before comparing.
+- **`TEXT` of a date before the year 1000 pads the year to four digits**, so `TEXT(DATE(50, 1, 1))` is
+  `0050-01-01` and reads back through `DATEVALUE`.
+- **`npm run verify:formulas` exits non-zero when verification did not happen.** A Salesforce CLI
+  error, an Apex compile error, a formula with no result from Salesforce or an unexpected failure
+  used to end in a report and a successful exit.
+- **The generated verification Apex encodes formulas and descriptions safely.** A multiline formula
+  or description produced Apex that did not compile. Test ids are restricted to letters, digits,
+  `_` and `-`, and must be unique.
+- **A heading inside a fenced code block or HTML comment in `[Unreleased]` is no longer read as a
+  changelog section**, so an entry that shows a heading in an example cannot change the bump. An
+  unclosed fence or comment is an error.
+
 ## [2.2.4] - 2026-11-21
 
 ### Changed

@@ -1,3 +1,4 @@
+import { MAX_SOURCE, MAX_TOKENS } from '../limits.js';
 import { LexerError } from '../evaluator/errors.js';
 import { Token, TokenType } from './tokens.js';
 
@@ -18,6 +19,7 @@ export class Lexer {
   private preserveComments: boolean;
 
   constructor(source: string, options: LexerOptions = {}) {
+    if (source.length > MAX_SOURCE) throw new LexerError('Formula exceeds source length limit', 1, 1);
     this.source = source;
     this.preserveComments = options.preserveComments ?? false;
   }
@@ -156,6 +158,7 @@ export class Lexer {
 
   /** Push a token that ends at the current position (call after consuming the token's characters). */
   private pushToken(type: TokenType, value: string, line: number, column: number, start: number): void {
+    if (type !== TokenType.EOF && this.tokens.length >= MAX_TOKENS) throw new LexerError('Formula exceeds token limit', line, column);
     this.tokens.push({ type, value, line, column, start, end: this.pos });
   }
 

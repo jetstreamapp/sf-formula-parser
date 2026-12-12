@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isBlank, isSfTime, isGeoLocation, isDate, toNumber, toText, toBoolean } from '../evaluator/coercion.js';
+import { isBlank, isSfTime, isGeoLocation, isDate, toNumber, toText, toBoolean, utcDate, strictUtcDate } from '../evaluator/coercion.js';
 
 describe('isBlank', () => {
   it('returns true for null', () => expect(isBlank(null)).toBe(true));
@@ -64,4 +64,39 @@ describe('toBoolean', () => {
   it('converts zero to false', () => expect(toBoolean(0)).toBe(false));
   it('converts non-empty string to true', () => expect(toBoolean('abc')).toBe(true));
   it('converts empty string to false', () => expect(toBoolean('')).toBe(false));
+});
+
+describe('utcDate', () => {
+  it('takes years below 100 literally', () => {
+    expect(utcDate(1, 0, 1).toISOString()).toBe('0001-01-01T00:00:00.000Z');
+    expect(utcDate(99, 11, 31, 23, 59, 58).toISOString()).toBe('0099-12-31T23:59:58.000Z');
+  });
+
+  it('rolls out-of-range components over', () => {
+    // Day 0 of a month is the last day of the month before
+    expect(utcDate(2024, 2, 0).toISOString()).toBe('2024-02-29T00:00:00.000Z');
+  });
+});
+
+describe('strictUtcDate', () => {
+  it('builds a real date and time', () => {
+    expect(strictUtcDate(2024, 2, 29)?.toISOString()).toBe('2024-02-29T00:00:00.000Z');
+    expect(strictUtcDate(1, 1, 1, 23, 59, 59)?.toISOString()).toBe('0001-01-01T23:59:59.000Z');
+  });
+
+  it.each([
+    [0, 1, 1, 0, 0, 0],
+    [10000, 1, 1, 0, 0, 0],
+    [2024, 0, 1, 0, 0, 0],
+    [2024, 13, 1, 0, 0, 0],
+    [2024, 1, 0, 0, 0, 0],
+    [2024, 2, 30, 0, 0, 0],
+    [2023, 2, 29, 0, 0, 0],
+    [2024, 4, 31, 0, 0, 0],
+    [2024, 1, 1, 24, 0, 0],
+    [2024, 1, 1, 0, 60, 0],
+    [2024, 1, 1, 0, 0, 60],
+  ])('rejects %i-%i-%i %i:%i:%i', (y, mo, d, h, mi, s) => {
+    expect(strictUtcDate(y, mo, d, h, mi, s)).toBeNull();
+  });
 });

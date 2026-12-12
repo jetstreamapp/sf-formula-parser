@@ -169,6 +169,8 @@ When schema is provided:
 
 - **Field existence** — referencing a direct field not in the schema throws `FormulaError`
 - **Picklist restrictions** — picklist fields can only be used in `TEXT()`, `ISPICKVAL()`, `CASE()`, `ISBLANK()`, `ISNULL()`, `NULLVALUE()`, `BLANKVALUE()`, `INCLUDES()`, `ISCHANGED()`, `PRIORVALUE()`
+- **Date, datetime and time typing** — a string in a `date`, `datetime` or `time` field is converted to the matching value. Dates are `YYYY-MM-DD`, datetimes are `YYYY-MM-DDTHH:mm:ss` (optional fractional seconds and `Z` or an offset) or `YYYY-MM-DD HH:mm:ss`, and times are `HH:mm:ss` (optional fractional seconds and `Z`). A string in any other shape, or one that names an impossible date or time such as `2024-02-31` or `25:00:00`, is left as a string rather than adjusted to a nearby value
+- **Prior values** — `ISCHANGED()` and `PRIORVALUE()` read `priorRecord` under the same rules as the current record, so an unchanged picklist or date is not reported as changed, `CloseDate - PRIORVALUE(CloseDate)` works on string dates, and a prior picklist value needs `TEXT()` or `ISPICKVAL()`
 - **All other behavior** is unchanged — schema is purely additive
 
 #### Simple schema (current object only)

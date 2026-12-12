@@ -134,6 +134,8 @@ ISCHANGED(Status)
 // Status = "Closed", prior Status = "Open" → true
 ```
 
+Values are compared by value: two dates at the same instant, two equal times or two geolocations with the same coordinates are unchanged even when the records hold separate objects. There is no conversion between types, so `1` and `"1"` count as a change. Without a `priorRecord` the prior value is null.
+
 ### `PRIORVALUE(field)`
 
 Returns the previous value of the field.
@@ -142,6 +144,8 @@ Returns the previous value of the field.
 PRIORVALUE(Amount)
 // Amount = 200, prior Amount = 100 → 100
 ```
+
+Returns null without a `priorRecord`. With a [schema](/docs/record-context#schema-validation) the prior value is typed like the current one, so a picklist field is read with `TEXT(PRIORVALUE(Status))` or `ISPICKVAL(PRIORVALUE(Status), "Open")`.
 
 ### `ISNEW()`
 

@@ -647,3 +647,54 @@ describe('schema-based type coercion', () => {
     expect(evaluateFormula('DAY(CloseDate)', ctx, { schema })).toBe(15);
   });
 });
+
+// Malformed temporal values stay strings rather than being rolled over into a different value
+describe('schema-based type coercion is strict', () => {
+  const schema: Record<string, FieldSchema[]> = {
+    $record: [
+      { name: 'D', type: 'date' },
+      { name: 'DT', type: 'datetime' },
+      { name: 'T', type: 'time' },
+    ],
+  };
+  const read = (field: string, value: string) => evaluateFormula(field, { record: { [field]: value } }, { schema });
+
+  it.each(['2024-02-31', '2023-02-29', '2024-13-01', '2024-00-10', '2024-01-00', '0000-01-01', '2024-01-32'])(
+    'leaves the impossible date %s uncoerced',
+    value => {
+      expect(read('D', value)).toBe(value);
+    },
+  );
+
+  it.each([
+    '2024-02-31T10:00:00Z',
+    '2024-01-15T24:00:00Z',
+    '2024-01-15T10:60:00Z',
+    '2024-01-15T10:00:60Z',
+    '2024-01-15T10:00:00+24:00',
+    '2024-01-15T10:00:00+05:60',
+    '2024-02-31 10:00:00',
+    '2024-01-15 24:00:00',
+    '2024-01-15 10:60:00',
+    '2024-01-15 10:00:60',
+  ])('leaves the impossible datetime %s uncoerced', value => {
+    expect(read('DT', value)).toBe(value);
+  });
+
+  it.each(['24:00:00', '10:60:00', '10:00:60', '10:00:00junk', '10:00:00.5x', '10:00:00.000+01:00', 'x10:00:00'])(
+    'leaves the malformed time %s uncoerced',
+    value => {
+      expect(read('T', value)).toBe(value);
+    },
+  );
+
+  it('still coerces valid values, including leap days, offsets and years below 100', () => {
+    expect((read('D', '2024-02-29') as Date).toISOString()).toBe('2024-02-29T00:00:00.000Z');
+    expect((read('D', ' 0050-01-02 ') as Date).toISOString()).toBe('0050-01-02T00:00:00.000Z');
+    expect((read('DT', '2024-01-15T10:00:00+05:30') as Date).toISOString()).toBe('2024-01-15T04:30:00.000Z');
+    expect((read('DT', '2024-01-15T10:00:00.250Z') as Date).toISOString()).toBe('2024-01-15T10:00:00.250Z');
+    expect((read('DT', '0050-01-02 03:04:05') as Date).toISOString()).toBe('0050-01-02T03:04:05.000Z');
+    expect(read('T', '23:59:59.999Z')).toEqual({ timeInMillis: 86399999 });
+    expect(read('T', ' 01:02:03 ')).toEqual({ timeInMillis: 3723000 });
+  });
+});

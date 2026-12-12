@@ -1,3 +1,4 @@
+import { validateAST } from '../parser/walk.js';
 import type { ASTNode } from '../parser/ast.js';
 import { printDoc } from './doc.js';
 import { parseForFormat } from './parse.js';
@@ -39,5 +40,6 @@ export function formatFormula(formula: string, options?: FormatOptions): string 
  * strings are double-quoted (single-quoted when they contain a double quote).
  */
 export function formatAST(node: ASTNode, options?: FormatOptions): string {
+  validateAST(node);
   return printDoc(printNode(fromAST(node)), resolveOptions(options));
 }

@@ -10,7 +10,7 @@ function HomepageHeader() {
     <header className="hero--sf">
       <div className="container" style={{ textAlign: 'center' }}>
         <Heading as="h1">sf-formula-parser</Heading>
-        <p>Parse and evaluate Salesforce formulas entirely client-side. Zero dependencies. 90+ functions. TypeScript-first.</p>
+        <p>Parse and evaluate Salesforce formulas entirely client-side. 90+ functions. TypeScript-first.</p>
 
         <div className="hero-code">
           <div>
@@ -84,7 +84,7 @@ export default function Home(): ReactNode {
   return (
     <Layout
       title="Salesforce formulas in JavaScript"
-      description="Parse and evaluate Salesforce formulas client-side with zero dependencies. 90+ functions, full AST access, TypeScript-first."
+      description="Parse and evaluate Salesforce formulas client-side. 90+ functions, full AST access, TypeScript-first."
     >
       <HomepageHeader />
       <main>

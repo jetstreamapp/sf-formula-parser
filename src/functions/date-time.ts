@@ -1,6 +1,6 @@
 import { FunctionRegistry, type FunctionContext } from './registry.js';
 import { FormulaError } from '../evaluator/errors.js';
-import { toNumber, isDate, isSfTime, markDateTime } from '../evaluator/coercion.js';
+import { toNumber, isDate, isSfTime, markDateTime, strictUtcDate, utcDate } from '../evaluator/coercion.js';
 import type { FormulaValue, SfTime } from '../evaluator/context.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -17,7 +17,7 @@ function daysInMonth(year: number, month: number): number {
 function addMonthsToDate(date: Date, months: number): Date {
   const d = new Date(date.getTime());
   const originalDay = d.getUTCDate();
-  const lastDayOfOriginalMonth = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  const lastDayOfOriginalMonth = utcDate(d.getUTCFullYear(), d.getUTCMonth() + 1, 0).getUTCDate();
   const isLastDay = originalDay === lastDayOfOriginalMonth;
 
   // Advance to a safe position: move to first of next month if on last day
@@ -25,13 +25,13 @@ function addMonthsToDate(date: Date, months: number): Date {
     d.setUTCDate(1);
     d.setUTCMonth(d.getUTCMonth() + months);
     // Now go to last day of the resulting month
-    const lastDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    const lastDay = utcDate(d.getUTCFullYear(), d.getUTCMonth() + 1, 0).getUTCDate();
     d.setUTCDate(lastDay);
   } else {
     // Set day to 1 first to avoid overflow, then set month, then clamp day
     d.setUTCDate(1);
     d.setUTCMonth(d.getUTCMonth() + months);
-    const maxDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    const maxDay = utcDate(d.getUTCFullYear(), d.getUTCMonth() + 1, 0).getUTCDate();
     d.setUTCDate(Math.min(originalDay, maxDay));
   }
   return d;
@@ -39,12 +39,12 @@ function addMonthsToDate(date: Date, months: number): Date {
 
 function isoWeekDate(date: Date): { isoYear: number; isoWeek: number } {
   // ISO 8601 week number algorithm
-  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const d = utcDate(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
   // Set to nearest Thursday: current date + 4 - current day number (Mon=1, Sun=7)
   const dayNum = d.getUTCDay() || 7; // Convert Sun=0 to Sun=7
   d.setUTCDate(d.getUTCDate() + 4 - dayNum);
   const isoYear = d.getUTCFullYear();
-  const yearStart = new Date(Date.UTC(isoYear, 0, 1));
+  const yearStart = utcDate(isoYear, 0, 1);
   const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
   return { isoYear, isoWeek: weekNo };
 }
@@ -87,7 +87,7 @@ export function registerDateTimeFunctions(registry: FunctionRegistry): void {
     if (m < 1 || m > 12) throw new FormulaError(`DATE: invalid month ${m}`);
     const maxDay = daysInMonth(y, m);
     if (d < 1 || d > maxDay) throw new FormulaError(`DATE: invalid day ${d} for month ${m}/${y}`);
-    return new Date(Date.UTC(y, m - 1, d));
+    return utcDate(y, m - 1, d);
   });
 
   // DATEVALUE(text|datetime)
@@ -98,7 +98,7 @@ export function registerDateTimeFunctions(registry: FunctionRegistry): void {
     if (val === null) return null;
     if (isDate(val)) {
       // Strip time part: return date-only at UTC midnight
-      return new Date(Date.UTC(val.getUTCFullYear(), val.getUTCMonth(), val.getUTCDate()));
+      return utcDate(val.getUTCFullYear(), val.getUTCMonth(), val.getUTCDate());
     }
     if (typeof val === 'string') {
       const match = val.trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
@@ -106,10 +106,9 @@ export function registerDateTimeFunctions(registry: FunctionRegistry): void {
       const y = parseInt(match[1]!, 10);
       const m = parseInt(match[2]!, 10);
       const d = parseInt(match[3]!, 10);
-      if (m < 1 || m > 12 || d < 1 || d > daysInMonth(y, m)) {
-        throw new FormulaError(`DATEVALUE: invalid date "${val}"`);
-      }
-      return new Date(Date.UTC(y, m - 1, d));
+      const date = strictUtcDate(y, m, d);
+      if (!date) throw new FormulaError(`DATEVALUE: invalid date "${val}"`);
+      return date;
     }
     throw new FormulaError('DATEVALUE: argument must be a string or date');
   });
@@ -130,12 +129,13 @@ export function registerDateTimeFunctions(registry: FunctionRegistry): void {
     const h = parseInt(match[4]!, 10);
     const mi = parseInt(match[5]!, 10);
     const s = parseInt(match[6]!, 10);
+    if (y < 1) throw new FormulaError(`DATETIMEVALUE: invalid year ${y}`);
     if (mo < 1 || mo > 12) throw new FormulaError(`DATETIMEVALUE: invalid month ${mo}`);
     if (d < 1 || d > daysInMonth(y, mo)) throw new FormulaError(`DATETIMEVALUE: invalid day ${d}`);
     if (h < 0 || h > 23) throw new FormulaError(`DATETIMEVALUE: invalid hour ${h}`);
     if (mi < 0 || mi > 59) throw new FormulaError(`DATETIMEVALUE: invalid minute ${mi}`);
     if (s < 0 || s > 59) throw new FormulaError(`DATETIMEVALUE: invalid second ${s}`);
-    return markDateTime(new Date(Date.UTC(y, mo - 1, d, h, mi, s)));
+    return markDateTime(utcDate(y, mo - 1, d, h, mi, s));
   });
 
   // DAY(date)
@@ -244,7 +244,7 @@ export function registerDateTimeFunctions(registry: FunctionRegistry): void {
     if (ctx.args.length !== 0)
       throw new FormulaError("Incorrect number of parameters for function 'TODAY()'. Expected 0, received " + ctx.args.length);
     const now = ctx.options.now ?? new Date();
-    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    return utcDate(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   });
 
   // WEEKDAY(date)
@@ -294,7 +294,7 @@ export function registerDateTimeFunctions(registry: FunctionRegistry): void {
     const val = ctx.evaluate(ctx.args[0]!);
     if (val === null) return null;
     if (!isDate(val)) throw new FormulaError('DAYOFYEAR: argument must be a date');
-    const start = new Date(Date.UTC(val.getUTCFullYear(), 0, 1));
+    const start = utcDate(val.getUTCFullYear(), 0, 1);
     return Math.floor((val.getTime() - start.getTime()) / 86400000) + 1;
   });
 

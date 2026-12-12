@@ -18,6 +18,8 @@ DATE(2024, 6, 15)
 // Date: 2024-06-15
 ```
 
+The year must be between 1 and 9999 and is taken literally, so `DATE(50, 1, 1)` is in the year 50, not 1950. `DATEVALUE` and `DATETIMEVALUE` treat the year the same way.
+
 ### `DATEVALUE(textOrDate)`
 
 Converts a text string or datetime to a date-only value (time portion stripped).

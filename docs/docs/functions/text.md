@@ -94,7 +94,7 @@ RPAD("hi", 5, "")   // "hi   "
 
 ### `SUBSTITUTE(text, oldString, newString)`
 
-Replaces all occurrences of a substring.
+Replaces all occurrences of a substring. Results longer than 262,144 UTF-16 code units throw `FormulaError` before allocation.
 
 ```
 SUBSTITUTE("Hello World", "World", "Salesforce")
@@ -132,7 +132,9 @@ BEGINS("Salesforce", "Sales")  // true
 
 ### `REGEX(text, pattern)`
 
-Returns `true` if the text matches the regular expression.
+Returns `true` if the entire text matches the RE2 pattern. Lookarounds and backreferences are unsupported.
+The pattern can contain up to 512 UTF-16 code units and the input up to 65,536. Invalid patterns, large
+compiled programs and excessive cumulative matching work throw `FormulaError`.
 
 ```
 REGEX("415-555-1234", "[0-9]{3}-[0-9]{3}-[0-9]{4}")  // true
@@ -190,7 +192,8 @@ HTMLENCODE("<script>alert('xss')</script>")
 
 ### `JSENCODE(text)`
 
-Encodes text for safe use in JavaScript strings.
+Escapes the contents of single- or double-quoted JavaScript strings, including angle brackets,
+ampersands and Unicode line separators. Avoid inline scripts, template literals and event handlers.
 
 ```
 JSENCODE("it's a \"test\"")
@@ -211,13 +214,21 @@ URLENCODE("hello world")  // "hello%20world"
 
 ## HTML Generation
 
+Treat the full formula result as untrusted. Prefer `textContent` for plain text and sanitize the complete
+result before rendering HTML. Links and images escape text and attributes and accept HTTP(S) or relative
+URLs; links also accept `mailto:` and `tel:`. Other schemes and URLs starting with `//` throw `FormulaError`.
+
 ### `BR()`
 
 Returns an HTML line break tag (`<br>`).
 
 ### `HYPERLINK(url, label, target?)`
 
-Creates an HTML anchor tag.
+Creates an HTML anchor tag. Valid targets are `_blank` (default), `_self`, `_top` and `_parent`, in any
+letter case; a blank target means `_blank`. Any other target throws `FormulaError`.
+
+The label is escaped, so markup nested in it is shown as text. `HYPERLINK(url, IMAGE(...))` and labels
+containing `BR()` do not render an image or a line break.
 
 ```
 HYPERLINK("https://example.com", "Click here", "_blank")

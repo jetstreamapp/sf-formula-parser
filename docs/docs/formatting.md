@@ -129,6 +129,8 @@ formatFormula(formula, { printWidth: 100, tabWidth: 4 });
 
 `printWidth` is a preference, not a hard limit: a single long token (a long string literal or field path) can still exceed it.
 
+`tabWidth` must be an integer from 0 to 128. Formatting throws `FormulaError` for any other value, and when the output would exceed 1,048,576 UTF-16 code units or the layout work limit — see [Limits](/docs/error-handling#limits).
+
 ## Formatting an AST
 
 `formatAST` prints an `ASTNode` back to source. Use it when you build or transform ASTs programmatically (for example, renaming field references) and need formula text back.
