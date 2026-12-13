@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-13
+
 ### Breaking Changes
 
 - `REGEX` now uses bundled RE2JS for full-string matching. Lookarounds, backreferences and other unsupported patterns throw `FormulaError`.
@@ -272,7 +274,8 @@ All notable changes to this project will be documented in this file.
 - Verified against live Salesforce org (47/47 FormulaEval API tests passing)
 - Added documentation site
 
-[Unreleased]: https://github.com/jetstreamapp/sf-formula-parser/compare/2.2.4...HEAD
+[Unreleased]: https://github.com/jetstreamapp/sf-formula-parser/compare/3.0.0...HEAD
+[3.0.0]: https://github.com/jetstreamapp/sf-formula-parser/compare/2.2.4...3.0.0
 [2.2.4]: https://github.com/jetstreamapp/sf-formula-parser/compare/2.2.3...2.2.4
 [2.2.3]: https://github.com/jetstreamapp/sf-formula-parser/compare/2.2.2...2.2.3
 [2.2.2]: https://github.com/jetstreamapp/sf-formula-parser/compare/2.2.1...2.2.2
