@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The bundled RE2JS moves from 2.11.0 to 2.13.0, picking up its fixes for recursion in pattern factoring and for case-folded character ranges. This affects `REGEX` only.
+
 ## [3.0.0] - 2026-12-13
 
 ### Breaking Changes
