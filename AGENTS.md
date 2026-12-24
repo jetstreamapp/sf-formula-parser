@@ -79,22 +79,14 @@ leaving it to pin the tree forever. Run `npm audit` in both the root and `docs/`
 dependencies, and remember that a bare override applies to the whole tree. When another copy of the
 package must stay on an older major, key the override by range (`"minimatch@^9.0.0": "^9.0.7"`):
 npm then only rewrites dependency edges whose declared range intersects the key. Do not nest the
-override under the parent package instead — npm 11 hoisted the overridden copy and handed it to
-`serve-handler` as well, which would have broken `docusaurus serve`.
+override under the parent package instead — when `minimatch` was overridden that way, npm 11
+hoisted the overridden copy and handed it to `serve-handler` as well, which needs 3.x and would
+have broken `docusaurus serve`.
 
-Root:
-
-- `basic-ftp` → `^6.2.3`. ReDoS advisories (GHSA-c475-qrg2-pj4r and two later ones); `get-uri`,
-  reached through release-it → proxy-agent → pac-proxy-agent, still accepts only 5.x. The only 6.0
-  breaking change disables separate FTP transfer hosts, which `get-uri` never uses. Remove once
-  `get-uri` depends on `basic-ftp@^6.2.3` or later.
+Root: none at present. The `basic-ftp` override went away once `get-uri` took `basic-ftp@^6.2.4`.
 
 Docs site:
 
-- `minimatch@^9.0.0` → `^9.0.7` and `yaml@^2.0.0` → `^2.8.3`, for the exact pins in
-  `docusaurus-plugin-llms`. The fixes are patch releases in the same major. Keyed by range because
-  `serve-handler` needs `minimatch` 3.x, whose CommonJS entry is a function where 9.x exports an
-  object. Remove once the plugin's own pins reach those versions.
 - `tinypool` → `^2.1.2`. Prototype-pollution advisories; 2.0 only dropped Node 18, and the
   Docusaurus 4 canary already depends on `^2.1.2` with the same SSG worker code. Remove once
   `@docusaurus/core` does the same.
@@ -102,22 +94,29 @@ Docs site:
   advisories; 7.0 only requires Node 20, and the current copy-webpack-plugin and
   css-minimizer-webpack-plugin releases already use 7.x. Remove once `@docusaurus/bundler` takes
   versions of those plugins that accept `^7.1.3` or later.
-- `postcss-selector-parser` → `^7.1.6`. CPU-exhaustion advisory with no fix in 6.x; the cssnano 7
-  plugins moved from 6.x to 7.x in a patch release, and the rest of the tree already uses 7.1.6.
-  Remove once `@docusaurus/cssnano-preset` moves to cssnano 7 or later.
 - `uuid` → `^11.1.1`. Bounds-check advisory; 11 keeps the CommonJS entry point that `sockjs`
   requires, whereas 12 drops it, so do not raise this to 12.x. Remove once `sockjs` depends on
   `uuid@^11.1.1` or later, or once Docusaurus moves to webpack-dev-server 6, which no longer uses
   `sockjs`.
+- `websocket-driver` → `^0.8.3`. Denial-of-service and memory-exhaustion advisories
+  (GHSA-v36f-rjg3-3v46 and seven others); `sockjs` still asks for `^0.7.4`. Remove on the same
+  conditions as `uuid`.
+- `css-what` → `^8.1.0`. Selector-injection and stack-overflow advisories with no fix in 6.x, which
+  is what `css-select` and `svgo` ask for. Remove once `cheerio` and `@svgr/plugin-svgo` reach
+  releases that depend on `css-what@^8.1.0` or later.
+- `parse5` → `^8.1.1`. Denial-of-service advisory (GHSA-wp8c-jm64-5g84) with no fix in 7.x, which
+  is what the `cheerio` release pinned by `@docusaurus/plugin-content-blog` asks for. Remove once
+  that pin moves to a `cheerio` that depends on `parse5@^8.1.1` or later.
 
-Two docs-site advisories have no patched release in a usable line, so they stay flagged until one
-is published:
+`css-what` 8 and `parse5` 8 ship ES modules only, and their CommonJS dependents load them through
+`require()`, which is why the docs site needs Node 20.19 or later.
 
-- `deepmerge` (GHSA-gcqx-w48m-w2h4) affects every release from 4.2.0, reached through
-  `@svgr/plugin-svgo`.
-- `minimatch` (GHSA-g3hv-75wg-m249) is fixed only in 11.0.1. `serve-handler` needs 3.x and
-  `docusaurus-plugin-llms` pins 9.x, so a cross-major override would risk the same breakage
-  described above. Both only see glob patterns from our own config.
+One docs-site advisory group has no patched release in a usable line, so it stays flagged:
+
+- `domutils` (GHSA-42h4-gpjh-8xhf and five others) is fixed only in 4.1. The `css-select` 4 and 5
+  copies behind `cheerio` and `renderkid` throw `adapter.isTag is not a function` when handed it.
+  It only ever parses HTML from our own build. Revisit once Docusaurus moves to `cheerio` and
+  `html-webpack-plugin` releases that depend on `domutils@^4.1.0` or later.
 
 ## Releasing
 
