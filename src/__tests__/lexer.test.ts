@@ -82,7 +82,7 @@ describe('Lexer', () => {
     });
 
     it('handles escape sequences: \\n \\r \\t \\" \\\' \\\\', () => {
-      const tokens = tokenize('"\\n\\r\\t\\\"\\\'\\\\"');
+      const tokens = tokenize('"\\n\\r\\t\\"\\\'\\\\"');
       expect(tokens[0]!.value).toBe('\n\r\t"\'\\');
     });
 
